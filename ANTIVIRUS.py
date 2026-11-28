@@ -20,6 +20,7 @@ from modules.firewall import FirewallManager
 from modules.network_monitor import NetworkMonitor
 from modules.intrusion_prevention import IntrusionPrevention
 from modules.config_analyzer import ConfigAnalyzer
+from modules.quarantine import Quarantine
 
 # Windows consoles use a legacy code page where the emoji and box-drawing
 # characters below cannot be encoded; print() would raise UnicodeEncodeError.
@@ -159,6 +160,7 @@ class AntivirusInterface:
                 "Base de Datos de Amenazas",
                 "Ver Logs",
                 "Configuración",
+                "Cuarentena",
                 "Cerrar sesión"
             ]
             
@@ -184,6 +186,8 @@ class AntivirusInterface:
             elif choice == 9:
                 self.settings_menu()
             elif choice == 10:
+                self.quarantine_menu()
+            elif choice == 11:
                 self.auth.logout()
                 print("\n✅ Sesión cerrada")
                 input("Presiona Enter para continuar...")
@@ -242,6 +246,7 @@ class AntivirusInterface:
             result = scanner.scan_directory(path, scan_level, recursive=True)
         
         self._print_scan_results(result)
+        self._offer_quarantine(result)
     
     def _print_scan_results(self, result):
         """Imprime los resultados del escaneo y su cobertura real."""
@@ -325,7 +330,100 @@ class AntivirusInterface:
             "unreadable": "sin permiso de lectura",
             "content_truncated": "solo se leyó el inicio",
         }.get(reason or "", reason or "motivo desconocido")
-    
+
+    def _offer_quarantine(self, result):
+        """Ofrece mover a cuarentena solo los archivos que sí se revisaron."""
+        if "directory" in result:
+            grouped = {}
+            for threat in result.get("threats", []):
+                path = threat.get("file")
+                if not path:
+                    continue
+                grouped.setdefault(path, []).append(threat)
+            candidates = [
+                (path, threats, threats[0].get("scan_status", "scanned"))
+                for path, threats in grouped.items()
+            ]
+        elif result.get("threats_found"):
+            candidates = [
+                (result["file"], result["threats_found"],
+                 result.get("status", "scanned"))
+            ]
+        else:
+            return
+
+        reviewed = [item for item in candidates if item[2] in {"scanned", "partial"}]
+        if not reviewed:
+            print(
+                "\nℹ️  Las amenazas están en archivos que no se pudieron revisar; "
+                "no se mueven a cuarentena."
+            )
+            return
+
+        print(f"\n🛡️  {len(reviewed)} archivo(s) se pueden mover a cuarentena.")
+        answer = input("¿Ponerlos en cuarentena? (s/n): ").strip().lower()
+        if answer not in {"s", "si", "sí"}:
+            return
+
+        quarantine = Quarantine()
+        moved = 0
+        for path, threats, status in reviewed:
+            outcome = quarantine.quarantine_file(
+                path, threats, status=status, level=result.get("level", "quick")
+            )
+            if outcome["success"]:
+                moved += 1
+                print(f"  ✅ {path}")
+            else:
+                print(f"  ❌ {path}: {outcome['error']}")
+        if moved:
+            print(
+                f"\n🗄️  {moved} archivo(s) en cuarentena; puedes restaurarlos "
+                "desde el menú Cuarentena."
+            )
+
+    def quarantine_menu(self):
+        """Lista y restaura archivos en cuarentena."""
+        self.clear_screen()
+        self.print_header()
+        print("\n[CUARENTENA]\n")
+        quarantine = Quarantine()
+        entries = quarantine.active_entries()
+
+        if not entries:
+            print("📭 No hay archivos en cuarentena.")
+            input("Presiona Enter para continuar...")
+            return
+
+        for index, entry in enumerate(entries, 1):
+            names = ", ".join(
+                threat.get("name", "desconocida") for threat in entry.get("threats", [])
+            )
+            print(f"  {index}. {entry.get('original_path', '')}")
+            print(
+                f"     {entry.get('quarantined_at', '')} · "
+                f"{entry.get('size', 0)} bytes · {names}"
+            )
+
+        options = ["Restaurar un archivo", "Atrás"]
+        self.print_menu(options, "ACCIONES")
+        choice = self.get_choice(len(options))
+        if choice != 1:
+            return
+
+        raw = input("Número del archivo a restaurar: ").strip()
+        if not raw.isdigit() or not 1 <= int(raw) <= len(entries):
+            print("❌ Número inválido")
+            input("Presiona Enter para continuar...")
+            return
+
+        outcome = quarantine.restore(entries[int(raw) - 1]["id"])
+        if outcome["success"]:
+            print(f"\n✅ {outcome['message']}")
+        else:
+            print(f"\n❌ {outcome['error']}")
+        input("Presiona Enter para continuar...")
+
     # === RANSOMWARE ===
     def ransomware_menu(self):
         """Menú del detector de ransomware"""

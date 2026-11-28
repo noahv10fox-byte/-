@@ -241,7 +241,9 @@ class Scanner:
                 if status == STATUS_PARTIAL:
                     partial_files += 1
             for threat in result.get("threats_found", []):
-                threats.append({**threat, "file": str(candidate)})
+                threats.append(
+                    {**threat, "file": str(candidate), "scan_status": status}
+                )
 
         storage.append_log(
             f"Escaneo {level} de {root}: {files_scanned} archivos revisados, "

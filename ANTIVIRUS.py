@@ -244,26 +244,87 @@ class AntivirusInterface:
         self._print_scan_results(result)
     
     def _print_scan_results(self, result):
-        """Imprime resultados del escaneo"""
+        """Imprime los resultados del escaneo y su cobertura real."""
         print("\n" + "=" * 50)
         print("RESULTADOS DEL ESCANEO")
         print("=" * 50)
-        
-        if result.get("files_scanned"):
-            print(f"\n📁 Archivos escaneados: {result['files_scanned']}")
-            print(f"⚠️  Amenazas encontradas: {result['threats_found']}")
+
+        if "directory" in result:
+            print(f"\n📁 Archivos encontrados: {result.get('files_found', 0)}")
+            print(f"✅ Archivos revisados: {result.get('files_scanned', 0)}")
+            print(f"⚠️  Amenazas encontradas: {result.get('threats_found', 0)}")
+            partial = result.get("partial_files", 0)
+            skipped = result.get("skipped_files", 0)
+            if partial:
+                print(f"🟡 Revisados solo en parte: {partial}")
+            if skipped:
+                reasons = result.get("skipped_reasons", {})
+                detail = ", ".join(
+                    f"{self._skip_reason_label(reason)}: {count}"
+                    for reason, count in sorted(reasons.items())
+                )
+                print(f"⏭️  Omitidos sin revisar: {skipped} ({detail})")
+            directories = result.get("skipped_directories", 0)
+            if directories:
+                print(f"🚫 Directorios ilegibles: {directories}")
+                for directory in result.get("unreadable_directories", []):
+                    print(f"  - {directory}")
+            self._print_verdict(result)
+            if result.get("threats"):
+                print(f"\n⚠️  AMENAZAS DETECTADAS ({result.get('threats_found', 0)}):")
+                for threat in result["threats"]:
+                    print(
+                        f"  - {threat['name']} ({threat['type']}) - "
+                        f"Riesgo: {threat['severity']} - {threat.get('file', '')}"
+                    )
         else:
             print(f"\n📁 Archivo: {result['file']}")
             print(f"📊 Tamaño: {result['size']} bytes")
-            print(f"🔒 Seguro: {'Sí ✅' if result['is_safe'] else 'No ❌'}")
-            
+            status = result.get("status", "scanned")
+            if status == "skipped":
+                print(
+                    "⏭️  Estado: Omitido, no revisado "
+                    f"({self._skip_reason_label(result.get('skipped_reason'))})"
+                )
+            elif status == "partial":
+                print(
+                    "🟡 Estado: Revisado solo en parte "
+                    f"({result.get('bytes_scanned', 0)} de {result['size']} bytes)"
+                )
+            else:
+                print("✅ Estado: Revisado por completo")
+            self._print_verdict(result)
+            if result.get("error"):
+                print(f"ℹ️  {result['error']}")
             if result.get("threats_found"):
                 print(f"\n⚠️  AMENAZAS DETECTADAS ({len(result['threats_found'])}):")
                 for threat in result["threats_found"]:
-                    print(f"  - {threat['name']} ({threat['type']}) - Riesgo: {threat['severity']}")
-        
+                    print(
+                        f"  - {threat['name']} ({threat['type']}) - "
+                        f"Riesgo: {threat['severity']}"
+                    )
+
         print("\n" + "=" * 50)
         input("Presiona Enter para continuar...")
+
+    @staticmethod
+    def _print_verdict(result):
+        """No confunde "sin amenazas" con "no se pudo revisar"."""
+        if result.get("is_safe"):
+            print("\n🔒 Resultado: sin amenazas ✅")
+        elif result.get("threats_found"):
+            print("\n🔒 Resultado: amenazas encontradas ❌")
+        else:
+            print("\n🔒 Resultado: cobertura incompleta ⚠️")
+
+    @staticmethod
+    def _skip_reason_label(reason):
+        """Traduce el motivo técnico de un archivo omitido."""
+        return {
+            "too_large": "demasiado grande",
+            "unreadable": "sin permiso de lectura",
+            "content_truncated": "solo se leyó el inicio",
+        }.get(reason or "", reason or "motivo desconocido")
     
     # === RANSOMWARE ===
     def ransomware_menu(self):

@@ -3,6 +3,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from modules.ransomware_detector import RansomwareDetector
 from modules.scanner import EICAR, Scanner
@@ -30,6 +31,8 @@ class ScannerTests(unittest.TestCase):
         path = self.write("notas.txt", "Recordatorio: comprar pan y café.")
         result = self.scanner.scan_file(path, "deep")
         self.assertTrue(result["is_safe"])
+        self.assertEqual(result["status"], "scanned")
+        self.assertEqual(result["bytes_scanned"], result["size"])
         self.assertEqual(result["threats_found"], [])
 
     def test_eicar_is_detected(self):
@@ -73,11 +76,97 @@ class ScannerTests(unittest.TestCase):
     def test_missing_path_is_reported(self):
         result = self.scanner.scan_file(self.root / "no-existe.txt", "quick")
         self.assertIn("error", result)
+        self.assertEqual(result["status"], "skipped")
+        self.assertFalse(result["is_safe"])
 
     def test_missing_directory_is_reported(self):
         result = self.scanner.scan_directory(self.root / "no-existe", "quick")
         self.assertIn("error", result)
         self.assertEqual(result["files_scanned"], 0)
+
+    def test_too_large_file_is_skipped_instead_of_safe(self):
+        # Regression: files over the limit were never opened but still reported
+        # is_safe=True, so a 200 MB binary passed as clean.
+        path = self.write("enorme.bin", b"x" * 4096)
+        with mock.patch("modules.scanner.MAX_FILE_BYTES", 1024):
+            result = self.scanner.scan_file(path, "deep")
+        self.assertEqual(result["status"], "skipped")
+        self.assertEqual(result["skipped_reason"], "too_large")
+        self.assertEqual(result["bytes_scanned"], 0)
+        self.assertFalse(result["is_safe"])
+        self.assertIn("error", result)
+
+    def test_partial_read_reports_its_coverage(self):
+        # Regression: only the first MAX_CONTENT_BYTES were inspected, yet the
+        # rest of the file was presented as reviewed and clean.
+        path = self.write("grande.txt", "A" * 64)
+        with mock.patch("modules.scanner.MAX_CONTENT_BYTES", 16):
+            result = self.scanner.scan_file(path, "slow")
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["skipped_reason"], "content_truncated")
+        self.assertEqual(result["bytes_scanned"], 16)
+        self.assertEqual(result["size"], 64)
+        self.assertFalse(result["is_safe"])
+
+    def test_unreadable_file_is_skipped_not_safe(self):
+        # Regression: _read swallowed OSError and returned b"", so a file that
+        # could not be opened looked like an empty, safe file.
+        path = self.write("protegido.txt", "contenido")
+        real_open = Path.open
+
+        def deny(target, *args, **kwargs):
+            if target == path:
+                raise PermissionError(13, "Permiso denegado", str(path))
+            return real_open(target, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", deny):
+            result = self.scanner.scan_file(path, "quick")
+        self.assertEqual(result["status"], "skipped")
+        self.assertEqual(result["skipped_reason"], "unreadable")
+        self.assertFalse(result["is_safe"])
+        self.assertIn("error", result)
+
+    def test_directory_summary_counts_skipped_and_partial_files(self):
+        self.write("limpio.txt", "hola")
+        self.write("enorme.bin", b"x" * 4096)
+        self.write("mediano.txt", "B" * 64)
+        with mock.patch("modules.scanner.MAX_FILE_BYTES", 2048), mock.patch(
+            "modules.scanner.MAX_CONTENT_BYTES", 16
+        ):
+            result = self.scanner.scan_directory(self.root, "quick")
+        self.assertEqual(result["files_found"], 3)
+        self.assertEqual(result["files_scanned"], 2)
+        self.assertEqual(result["partial_files"], 1)
+        self.assertEqual(result["skipped_files"], 1)
+        self.assertEqual(result["skipped_reasons"], {"too_large": 1})
+        self.assertFalse(result["is_safe"])
+
+    def test_unreadable_directory_is_reported(self):
+        # rglob silently ignored scandir errors, so whole folders disappeared
+        # from the scan without appearing anywhere in the summary.
+        blocked = self.root / "privado"
+        blocked.mkdir()
+        (blocked / "oculto.com").write_text(EICAR, encoding="utf-8")
+        self.write("limpio.txt", "hola")
+        real_scandir = os.scandir
+
+        def fake_scandir(target=".", *args, **kwargs):
+            if Path(target) == blocked:
+                raise PermissionError(13, "Permiso denegado", str(target))
+            return real_scandir(target, *args, **kwargs)
+
+        with mock.patch("os.scandir", fake_scandir):
+            result = self.scanner.scan_directory(self.root, "quick")
+        self.assertEqual(result["skipped_directories"], 1)
+        self.assertEqual(result["unreadable_directories"], [str(blocked)])
+        self.assertEqual(result["files_found"], 1)
+        self.assertFalse(result["is_safe"])
+
+    def test_empty_directory_is_clean_and_fully_reviewed(self):
+        result = self.scanner.scan_directory(self.root, "quick")
+        self.assertEqual(result["files_found"], 0)
+        self.assertEqual(result["skipped_files"], 0)
+        self.assertTrue(result["is_safe"])
 
     def test_nested_dependency_folders_are_skipped(self):
         vendor = self.root / "node_modules" / "paquete"

@@ -14,6 +14,7 @@ El escaneo es de solo lectura: nunca borra ni modifica archivos.
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections import Counter
 from pathlib import Path
@@ -72,6 +73,11 @@ SKIP_DIRECTORIES = {".git", "node_modules", "__pycache__", ".venv", "venv", "dis
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_CONTENT_BYTES = 4 * 1024 * 1024
 HIGH_ENTROPY = 7.5
+MAX_REPORTED_DIRECTORIES = 20
+
+STATUS_SCANNED = "scanned"
+STATUS_PARTIAL = "partial"
+STATUS_SKIPPED = "skipped"
 
 
 def _entropy(data: bytes) -> float:
@@ -89,41 +95,76 @@ class Scanner:
     """Escáner de archivos y directorios."""
 
     def scan_file(self, path: str | Path, level: str = "quick") -> dict:
-        """Analiza un archivo y devuelve amenazas encontradas."""
+        """Analiza un archivo y devuelve amenazas y cobertura del análisis.
+
+        ``status`` vale ``scanned`` (revisado por completo), ``partial`` (solo
+        se leyó el inicio del contenido) o ``skipped`` (no se pudo revisar).
+        Un archivo omitido nunca se informa como seguro: ``is_safe`` solo es
+        cierto cuando el análisis cubrió el archivo entero y no hubo hallazgos.
+        """
         path = Path(path)
         level = level if level in {"quick", "slow", "deep"} else "quick"
         threats: list[dict] = []
+        scanned_at = storage.utc_now()
 
         try:
+            if path.is_dir():
+                raise IsADirectoryError("La ruta es un directorio")
             size = path.stat().st_size
         except OSError as error:
             return {
                 "file": str(path),
                 "size": 0,
-                "is_safe": True,
+                "is_safe": False,
+                "status": STATUS_SKIPPED,
+                "skipped_reason": "unreadable",
+                "bytes_scanned": 0,
                 "threats_found": [],
                 "error": f"No se pudo leer el archivo: {error}",
+                "level": level,
+                "scanned_at": scanned_at,
             }
 
-        name_lower = path.name.lower()
+        # El nombre se revisa siempre: no requiere leer el contenido.
         self._check_name(path, threats)
 
-        if size <= MAX_FILE_BYTES:
+        status = STATUS_SCANNED
+        skipped_reason = None
+        bytes_scanned = 0
+        error_message = None
+
+        if size > MAX_FILE_BYTES:
+            status = STATUS_SKIPPED
+            skipped_reason = "too_large"
+            error_message = (
+                f"El archivo supera el límite de {MAX_FILE_BYTES} bytes: "
+                "su contenido no se revisó"
+            )
+        else:
             data = self._read(path, MAX_CONTENT_BYTES)
-            if data:
-                if EICAR.encode() in data:
-                    threats.append(
-                        {
-                            "name": "EICAR (fichero de prueba)",
-                            "type": "test",
-                            "severity": "low",
-                            "detail": "Firma estándar de prueba de antivirus",
-                        }
-                    )
-                if level in {"slow", "deep"}:
-                    self._check_content(data, threats)
-                if level == "deep":
-                    self._check_binary(path, data, size, threats)
+            if data is None:
+                status = STATUS_SKIPPED
+                skipped_reason = "unreadable"
+                error_message = "No se pudo abrir el archivo para leer su contenido"
+            else:
+                bytes_scanned = len(data)
+                if size > MAX_CONTENT_BYTES:
+                    status = STATUS_PARTIAL
+                    skipped_reason = "content_truncated"
+                if data:
+                    if EICAR.encode() in data:
+                        threats.append(
+                            {
+                                "name": "EICAR (fichero de prueba)",
+                                "type": "test",
+                                "severity": "low",
+                                "detail": "Firma estándar de prueba de antivirus",
+                            }
+                        )
+                    if level in {"slow", "deep"}:
+                        self._check_content(data, threats)
+                    if level == "deep":
+                        self._check_binary(path, data, size, threats)
 
         unique = self._dedupe(threats)
         if unique:
@@ -132,86 +173,147 @@ class Scanner:
                 "warning",
             )
 
-        return {
+        result = {
             "file": str(path),
             "size": size,
-            "is_safe": not unique,
+            "is_safe": status == STATUS_SCANNED and not unique,
+            "status": status,
+            "skipped_reason": skipped_reason,
+            "bytes_scanned": bytes_scanned,
             "threats_found": unique,
             "level": level,
-            "scanned_at": storage.utc_now(),
+            "scanned_at": scanned_at,
         }
+        if error_message:
+            result["error"] = error_message
+        return result
 
     def scan_directory(
         self, path: str | Path, level: str = "quick", recursive: bool = True
     ) -> dict:
-        """Recorre un directorio y resume los hallazgos."""
+        """Recorre un directorio y resume los hallazgos y lo que no se revisó."""
         root = Path(path)
+        level = level if level in {"quick", "slow", "deep"} else "quick"
+        scanned_at = storage.utc_now()
+        files_found = 0
         files_scanned = 0
+        partial_files = 0
+        skipped_files = 0
+        skipped_reasons: dict[str, int] = {}
+        unreadable_directories: list[str] = []
         threats: list[dict] = []
         errors = 0
 
         if not root.is_dir():
             return {
                 "directory": str(root),
+                "files_found": 0,
                 "files_scanned": 0,
-                "is_safe": True,
+                "partial_files": 0,
+                "skipped_files": 0,
+                "skipped_reasons": {},
+                "skipped_directories": 0,
+                "unreadable_directories": [],
+                "is_safe": False,
                 "threats_found": 0,
                 "threats": [],
                 "errors": 1,
                 "error": "La ruta no es un directorio",
                 "level": level,
-                "scanned_at": storage.utc_now(),
+                "scanned_at": scanned_at,
             }
 
-        for candidate in self._walk(root, recursive):
-            files_scanned += 1
+        def collect_directory_error(error: OSError) -> None:
+            unreadable_directories.append(str(getattr(error, "filename", None) or "?"))
+
+        for candidate in self._walk(root, recursive, collect_directory_error):
+            files_found += 1
             result = self.scan_file(candidate, level)
-            if result.get("error"):
-                errors += 1
+            status = result.get("status", STATUS_SCANNED)
+            if status == STATUS_SKIPPED:
+                skipped_files += 1
+                reason = result.get("skipped_reason") or "unreadable"
+                skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+                if reason == "unreadable":
+                    errors += 1
+            else:
+                files_scanned += 1
+                if status == STATUS_PARTIAL:
+                    partial_files += 1
             for threat in result.get("threats_found", []):
                 threats.append({**threat, "file": str(candidate)})
 
         storage.append_log(
-            f"Escaneo {level} de {root}: {files_scanned} archivos, "
+            f"Escaneo {level} de {root}: {files_scanned} archivos revisados, "
+            f"{partial_files} parciales, {skipped_files} omitidos, "
             f"{len(threats)} amenazas"
         )
         return {
             "directory": str(root),
+            "files_found": files_found,
             "files_scanned": files_scanned,
-            "is_safe": not threats,
+            "partial_files": partial_files,
+            "skipped_files": skipped_files,
+            "skipped_reasons": skipped_reasons,
+            "skipped_directories": len(unreadable_directories),
+            "unreadable_directories": unreadable_directories[:MAX_REPORTED_DIRECTORIES],
+            "is_safe": (
+                not threats
+                and skipped_files == 0
+                and partial_files == 0
+                and not unreadable_directories
+            ),
             "threats_found": len(threats),
             "threats": threats,
             "errors": errors,
             "level": level,
-            "scanned_at": storage.utc_now(),
+            "scanned_at": scanned_at,
         }
 
     # -- utilidades -----------------------------------------------------
     @staticmethod
-    def _walk(root: Path, recursive: bool):
-        if not root.is_dir():
-            return
-        iterator = root.rglob("*") if recursive else root.glob("*")
-        for candidate in sorted(iterator):
-            if candidate.is_symlink() or not candidate.is_file():
-                continue
+    def _walk(root: Path, recursive: bool, on_error=None):
+        """Recorre archivos sin seguir enlaces simbólicos.
+
+        Los directorios ilegibles se entregan a ``on_error`` en vez de
+        ignorarse: un directorio que no se pudo abrir no puede contar como
+        revisado, y con ``rglob`` desaparecía del resumen sin avisar.
+        """
+
+        def handle(error: OSError) -> None:
+            if on_error is not None:
+                on_error(error)
+
+        if not recursive:
             try:
-                relative = candidate.relative_to(root)
-            except ValueError:  # pragma: no cover - rglob only yields children
-                continue
-            # Only directories *below* the scan root are skipped: a project that
-            # happens to live inside a folder called ``build`` must still be scanned.
-            if any(part.lower() in SKIP_DIRECTORIES for part in relative.parts[:-1]):
-                continue
-            yield candidate
+                entries = sorted(root.glob("*"))
+            except OSError as error:
+                handle(error)
+                return
+            for candidate in entries:
+                if candidate.is_symlink() or not candidate.is_file():
+                    continue
+                yield candidate
+            return
+
+        for dirpath, dirnames, filenames in os.walk(root, onerror=handle):
+            dirnames[:] = sorted(
+                name for name in dirnames if name.lower() not in SKIP_DIRECTORIES
+            )
+            for name in sorted(filenames):
+                candidate = Path(dirpath) / name
+                if candidate.is_symlink() or not candidate.is_file():
+                    continue
+                yield candidate
 
     @staticmethod
-    def _read(path: Path, limit: int) -> bytes:
+    def _read(path: Path, limit: int) -> bytes | None:
+        """Lee como mucho ``limit`` bytes; ``None`` si el archivo no se pudo abrir."""
         try:
             with path.open("rb") as handle:
                 return handle.read(limit)
         except OSError:
-            return b""
+            return None
 
     @staticmethod
     def _check_name(path: Path, threats: list[dict]) -> None:

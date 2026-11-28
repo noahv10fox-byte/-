@@ -50,10 +50,10 @@ ANTIVIRUS_DATA_DIR=/ruta/segura python ANTIVIRUS.py
 python -m unittest discover -s tests -v
 ```
 
-62 pruebas cubren autenticación (incluido el login sin distinción de
+68 pruebas cubren autenticación (incluido el login sin distinción de
 mayúsculas y el bloqueo por intentos), escáner (omisión de directorios de
-dependencias), ransomware, firewall, red, IPS, análisis de configuración y
-base de datos.
+dependencias, cobertura de archivos grandes, ilegibles o leídos en parte),
+ransomware, firewall, red, IPS, análisis de configuración y base de datos.
 
 ## Estructura
 
@@ -80,6 +80,10 @@ tests/                    Suite de unittest
 - Las escrituras son atómicas (fichero temporal + `os.replace`), así que un
   corte no corrompe los datos.
 - El escaneo es de solo lectura: no borra ni modifica archivos.
+- Un archivo que no se pudo revisar (demasiado grande, sin permiso de
+  lectura o del que solo se leyó el inicio) nunca se informa como seguro:
+  el resultado lo marca como `skipped` o `partial` y el resumen muestra los
+  contadores de archivos omitidos, parciales y directorios ilegibles.
 - El programa no abre sockets ni cambia el firewall del sistema.
 
 ## Limitaciones

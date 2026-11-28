@@ -64,7 +64,13 @@ def _iter_files(root: Path):
     for candidate in sorted(root.rglob("*")):
         if candidate.is_symlink() or not candidate.is_file():
             continue
-        if SKIP_DIRECTORIES.intersection(part.lower() for part in candidate.parts):
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError:  # pragma: no cover - rglob only yields children
+            continue
+        # Skip dependency/build folders inside the scanned tree only; the root
+        # itself may legitimately be called ``build`` or ``dist``.
+        if any(part.lower() in SKIP_DIRECTORIES for part in relative.parts[:-1]):
             continue
         yield candidate
 

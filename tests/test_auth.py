@@ -73,6 +73,39 @@ class AuthenticationTests(unittest.TestCase):
             content = handle.read()
         self.assertNotIn("ClaveSegura1", content)
 
+    def test_login_is_case_insensitive(self):
+        self.assertTrue(self.auth.register("Ana", "ClaveSegura1", "ClaveSegura1")["success"])
+        result = self.auth.login("ana", "ClaveSegura1")
+        self.assertTrue(result["success"], result["message"])
+        # The canonical spelling is kept for logs and settings.
+        self.assertEqual(self.auth.get_current_user(), "Ana")
+
+    def test_lockout_applies_to_the_resolved_account(self):
+        self.auth.register("Ana", "ClaveSegura1", "ClaveSegura1")
+        for _ in range(MAX_FAILURES):
+            self.auth.login("ANA", "ClaveIncorrecta1")
+        blocked = self.auth.login("Ana", "ClaveSegura1")
+        self.assertFalse(blocked["success"])
+        self.assertIn("Espera", blocked["message"])
+
+    def test_overlong_password_is_rejected(self):
+        self.auth.register("ana", "ClaveSegura1", "ClaveSegura1")
+        result = self.auth.login("ana", "x" * 5000)
+        self.assertFalse(result["success"])
+        self.assertFalse(self.auth.is_authenticated())
+
+    def test_unknown_user_failures_are_also_throttled(self):
+        for _ in range(MAX_FAILURES):
+            self.auth.login("fantasma", "ClaveSegura1")
+        blocked = self.auth.login("fantasma", "ClaveSegura1")
+        self.assertIn("Espera", blocked["message"])
+
+    def test_change_password_rejects_reusing_the_same_password(self):
+        self.auth.register("ana", "ClaveSegura1", "ClaveSegura1")
+        self.auth.login("ana", "ClaveSegura1")
+        result = self.auth.change_password("ClaveSegura1", "ClaveSegura1", "ClaveSegura1")
+        self.assertFalse(result["success"])
+
 
 if __name__ == "__main__":
     unittest.main()

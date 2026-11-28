@@ -150,6 +150,19 @@ class Scanner:
         threats: list[dict] = []
         errors = 0
 
+        if not root.is_dir():
+            return {
+                "directory": str(root),
+                "files_scanned": 0,
+                "is_safe": True,
+                "threats_found": 0,
+                "threats": [],
+                "errors": 1,
+                "error": "La ruta no es un directorio",
+                "level": level,
+                "scanned_at": storage.utc_now(),
+            }
+
         for candidate in self._walk(root, recursive):
             files_scanned += 1
             result = self.scan_file(candidate, level)
@@ -182,7 +195,13 @@ class Scanner:
         for candidate in sorted(iterator):
             if candidate.is_symlink() or not candidate.is_file():
                 continue
-            if SKIP_DIRECTORIES.intersection(part.lower() for part in candidate.parts):
+            try:
+                relative = candidate.relative_to(root)
+            except ValueError:  # pragma: no cover - rglob only yields children
+                continue
+            # Only directories *below* the scan root are skipped: a project that
+            # happens to live inside a folder called ``build`` must still be scanned.
+            if any(part.lower() in SKIP_DIRECTORIES for part in relative.parts[:-1]):
                 continue
             yield candidate
 

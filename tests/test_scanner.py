@@ -74,6 +74,31 @@ class ScannerTests(unittest.TestCase):
         result = self.scanner.scan_file(self.root / "no-existe.txt", "quick")
         self.assertIn("error", result)
 
+    def test_missing_directory_is_reported(self):
+        result = self.scanner.scan_directory(self.root / "no-existe", "quick")
+        self.assertIn("error", result)
+        self.assertEqual(result["files_scanned"], 0)
+
+    def test_nested_dependency_folders_are_skipped(self):
+        vendor = self.root / "node_modules" / "paquete"
+        vendor.mkdir(parents=True)
+        (vendor / "eicar.com").write_text(EICAR, encoding="utf-8")
+        self.write("limpio.txt", "hola")
+        result = self.scanner.scan_directory(self.root, "quick")
+        self.assertEqual(result["files_scanned"], 1)
+        self.assertEqual(result["threats_found"], 0)
+
+    def test_scan_works_inside_a_directory_named_build(self):
+        # Regression: the old filter looked at absolute path parts, so any
+        # project living under build/ or dist/ was silently skipped.
+        build_root = Path(self.tmp.name) / "build" / "proyecto"
+        build_root.mkdir(parents=True)
+        (build_root / "malo.com").write_text(EICAR, encoding="utf-8")
+        (build_root / "limpio.txt").write_text("hola", encoding="utf-8")
+        result = self.scanner.scan_directory(build_root, "quick")
+        self.assertEqual(result["files_scanned"], 2)
+        self.assertEqual(result["threats_found"], 1)
+
 
 class RansomwareTests(unittest.TestCase):
     def setUp(self):
@@ -109,6 +134,20 @@ class RansomwareTests(unittest.TestCase):
         alerts = self.detector.detect_mass_encryption(self.root)
         self.assertTrue(alerts)
         self.assertEqual(alerts[0]["severity"], "critical")
+
+    def test_detector_works_inside_a_directory_named_dist(self):
+        dist = Path(self.tmp.name) / "dist" / "datos"
+        dist.mkdir(parents=True)
+        (dist / "foto.jpg.locked").write_bytes(b"datos")
+        alerts = self.detector.detect_ransomware_activity(dist)
+        self.assertTrue(any("ransomware" in alert["reason"].lower() for alert in alerts))
+
+    def test_nested_build_folders_are_ignored(self):
+        nested = self.root / "build"
+        nested.mkdir()
+        (nested / "foto.jpg.locked").write_bytes(b"datos")
+        alerts = self.detector.detect_ransomware_activity(self.root)
+        self.assertEqual(alerts, [])
 
 
 if __name__ == "__main__":

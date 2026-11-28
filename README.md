@@ -50,8 +50,10 @@ ANTIVIRUS_DATA_DIR=/ruta/segura python ANTIVIRUS.py
 python -m unittest discover -s tests -v
 ```
 
-44 pruebas cubren autenticación, escáner, ransomware, firewall, red, IPS,
-análisis de configuración y base de datos.
+62 pruebas cubren autenticación (incluido el login sin distinción de
+mayúsculas y el bloqueo por intentos), escáner (omisión de directorios de
+dependencias), ransomware, firewall, red, IPS, análisis de configuración y
+base de datos.
 
 ## Estructura
 

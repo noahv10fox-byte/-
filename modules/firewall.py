@@ -54,6 +54,9 @@ class FirewallManager:
             state = {}
         if not isinstance(state.get("rules"), list):
             state["rules"] = [dict(rule) for rule in DEFAULT_RULES]
+        else:
+            # A hand-edited firewall.json must not crash rule lookups.
+            state["rules"] = [rule for rule in state["rules"] if isinstance(rule, dict)]
         if not isinstance(state.get("enabled"), bool):
             state["enabled"] = True
         return state
@@ -109,6 +112,8 @@ class FirewallManager:
 
     def remove_rule(self, port: int, rule_type: str) -> dict:
         rule_type = (rule_type or "").strip().lower()
+        if not isinstance(port, int) or not 1 <= port <= 65535:
+            return {"success": False, "message": "El puerto debe estar entre 1 y 65535"}
         state = self._state()
         remaining = [
             rule

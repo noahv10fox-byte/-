@@ -52,6 +52,19 @@ class NetworkMonitorTests(unittest.TestCase):
         destinations = {alert["destination"] for alert in self.monitor.detect_exfiltration()}
         self.assertNotIn("10.0.0.9", destinations)
 
+    def test_documentation_ranges_are_not_treated_as_public(self):
+        # 198.51.100.0/24 is reserved for documentation and is not globally routable.
+        for _ in range(12):
+            self.monitor.log_connection("10.0.0.1", "198.51.100.7", 443, "TCP")
+        self.assertEqual(self.monitor.detect_exfiltration(), [])
+
+    def test_exfiltration_escalates_to_critical(self):
+        for _ in range(50):
+            self.monitor.log_connection("10.0.0.1", "93.184.216.34", 443, "TCP")
+        alerts = self.monitor.detect_exfiltration()
+        self.assertEqual(alerts[0]["severity"], "critical")
+        self.assertEqual(alerts[0]["connection_count"], 50)
+
 
 class IntrusionPreventionTests(unittest.TestCase):
     def setUp(self):
@@ -84,6 +97,18 @@ class IntrusionPreventionTests(unittest.TestCase):
 
     def test_invalid_ip_cannot_be_blocked(self):
         self.assertFalse(self.ips.block_ip("no-es-una-ip")["success"])
+
+    def test_invalid_source_address_is_reported(self):
+        self.monitor.log_connection("no-es-una-ip", "10.0.0.1", 80, "TCP")
+        events = self.ips.scan()
+        self.assertTrue(any(event["type"] == "IP de origen inválida" for event in events))
+
+    def test_repeated_scans_do_not_duplicate_events(self):
+        self.monitor.log_connection("203.0.113.9", "10.0.0.1", 23, "TCP")
+        first = len(self.ips.scan())
+        second = self.ips.scan()
+        self.assertGreater(first, 0)
+        self.assertEqual(second, [])
 
     def test_statistics_shape(self):
         self.monitor.log_connection("203.0.113.9", "10.0.0.1", 23, "TCP")

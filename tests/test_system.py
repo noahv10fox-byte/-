@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 
+from modules import storage
 from modules.config_analyzer import ConfigAnalyzer
 from modules.database import DatabaseManager
 from modules.firewall import FirewallManager
@@ -47,6 +48,26 @@ class FirewallTests(unittest.TestCase):
         self.assertFalse(FirewallManager().is_firewall_enabled())
         self.firewall.enable_firewall()
         self.assertTrue(FirewallManager().is_firewall_enabled())
+
+    def test_hand_edited_rules_do_not_crash_lookups(self):
+        storage.write_json(
+            "firewall.json",
+            {
+                "enabled": True,
+                "rules": [
+                    "basura",
+                    42,
+                    {"type": "inbound", "protocol": "TCP", "port": 9999, "action": "block"},
+                ],
+            },
+        )
+        rules = self.firewall.get_rules()
+        self.assertEqual([rule["port"] for rule in rules], [9999])
+        self.assertTrue(self.firewall.is_allowed("inbound", 80))
+
+    def test_remove_rule_validates_the_port(self):
+        self.assertFalse(self.firewall.remove_rule("23", "inbound")["success"])
+        self.assertFalse(self.firewall.remove_rule(0, "inbound")["success"])
 
 
 class ConfigAnalyzerTests(unittest.TestCase):
@@ -117,6 +138,17 @@ class DatabaseTests(unittest.TestCase):
         logs = self.database.get_logs(limit=5)
         self.assertEqual(logs[-1]["event"], "evento de prueba")
         self.assertIn("timestamp", logs[-1])
+
+    def test_corrupt_threat_version_does_not_crash(self):
+        storage.write_json("threats.json", {"version": "abc", "malware_signatures": []})
+        threats = self.database.get_threats_database()
+        self.assertGreaterEqual(threats["version"], 1)
+        self.assertTrue(self.database.update_threats_database()["success"])
+
+    def test_corrupt_settings_file_falls_back_to_defaults(self):
+        storage.write_json("settings.json", ["no", "es", "un", "objeto"])
+        settings = self.database.get_user_settings("ana")
+        self.assertEqual(settings["scan_level"], "quick")
 
 
 if __name__ == "__main__":

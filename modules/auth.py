@@ -24,6 +24,10 @@ LOCK_SECONDS = 60
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 
+# Salt used to burn the same PBKDF2 work for unknown usernames, so login timing
+# does not reveal whether an account exists.
+_DUMMY_SALT = bytes(SALT_BYTES)
+
 
 def _digest(password: str, salt: bytes, iterations: int = ITERATIONS) -> str:
     return hashlib.pbkdf2_hmac(
@@ -101,7 +105,19 @@ class AuthenticationManager:
 
     def login(self, username: str, password: str) -> dict:
         username = (username or "").strip()
+        password = password or ""
         now = time.monotonic()
+        users = self._load_users()
+
+        # Registration rejects duplicates case-insensitively, so a login with
+        # different capitalisation must resolve to the same account instead of
+        # looking like a wrong password.
+        record = users.get(username)
+        if not isinstance(record, dict):
+            for name, candidate_record in users.items():
+                if name.lower() == username.lower():
+                    username, record = name, candidate_record
+                    break
 
         locked_until = self._locked_until.get(username, 0.0)
         if locked_until > now:
@@ -111,9 +127,8 @@ class AuthenticationManager:
                 "message": f"Demasiados intentos fallidos. Espera {remaining} s",
             }
 
-        users = self._load_users()
-        record = users.get(username)
-        if not isinstance(record, dict):
+        if not isinstance(record, dict) or len(password) > MAX_PASSWORD:
+            _digest(password[:MAX_PASSWORD], _DUMMY_SALT)
             self._register_failure(username, now)
             return {"success": False, "message": "Usuario o contraseña incorrectos"}
 
@@ -124,7 +139,7 @@ class AuthenticationManager:
         except (KeyError, TypeError, ValueError):
             return {"success": False, "message": "Registro de usuario dañado"}
 
-        candidate = _digest(password or "", salt, iterations)
+        candidate = _digest(password, salt, iterations)
         if not hmac.compare_digest(candidate, expected):
             self._register_failure(username, now)
             return {"success": False, "message": "Usuario o contraseña incorrectos"}
@@ -168,7 +183,10 @@ class AuthenticationManager:
         except (KeyError, TypeError, ValueError):
             return {"success": False, "message": "Registro de usuario dañado"}
 
-        if not hmac.compare_digest(_digest(old_password or "", salt, iterations), expected):
+        old_password = old_password or ""
+        if len(old_password) > MAX_PASSWORD:
+            return {"success": False, "message": "La contraseña actual no es correcta"}
+        if not hmac.compare_digest(_digest(old_password, salt, iterations), expected):
             return {"success": False, "message": "La contraseña actual no es correcta"}
 
         problem = _validate_password(new_password or "", new_password_confirm or "")

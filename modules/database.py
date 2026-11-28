@@ -90,7 +90,10 @@ class DatabaseManager:
         if not isinstance(stored, dict):
             return result
 
-        result["version"] = int(stored.get("version", result["version"]))
+        try:
+            result["version"] = int(stored.get("version", result["version"]))
+        except (TypeError, ValueError):
+            pass  # keep the built-in version when the file holds junk
         result["updated_at"] = stored.get("updated_at")
         for key in (
             "ransomware_signatures",
@@ -108,8 +111,12 @@ class DatabaseManager:
         if not isinstance(stored, dict):
             stored = {}
 
+        try:
+            stored_version = int(stored.get("version", 0))
+        except (TypeError, ValueError):
+            stored_version = 0
         merged = {
-            "version": int(stored.get("version", 0)) + 1,
+            "version": stored_version + 1,
             "updated_at": storage.utc_now(),
         }
         for key in (

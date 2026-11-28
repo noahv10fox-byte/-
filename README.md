@@ -82,7 +82,7 @@ cd c:\the name of your folder
 ### 2. Run the antivirus
 
 ```bash
-python Antivirus.py
+python ANTIVIRUS.py
 ```
 
 ### 3. First launch
@@ -187,7 +187,7 @@ Once authenticated, you will access the control panel with the following options
 
 ```
 AntiVirus/
-├── Antivirus.py # Main CLI Interface
+├── ANTIVIRUS.py # Main CLI Interface
 ├── modules/
 │ ├── __init__.py
 │ ├── database.py # Database Management

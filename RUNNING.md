@@ -6,7 +6,7 @@
 
 ```bash
 cd c:\Python-projects\AntiVirus
-python Antivirus.py
+python ANTIVIRUS.py
 ```
 
 **Steps:**
@@ -118,7 +118,7 @@ python demo.py
 
 ```
 AntiVirus/
-├── Antivirus.py #  Main Interface (run this)
+├── ANTIVIRUS.py #  Main Interface (run this)
 ├── demo.py # Automatic Demo
 ├── README.md # Full Documentation
 ├── QUICK_START.md # Quick Start Guide
@@ -150,7 +150,7 @@ AntiVirus/
 
 ### Case 1: Ransomware Detection
 ```bash
-1. Run: python Antivirus.py
+1. Run: python ANTIVIRUS.py
 2. Create an account and log in
 3. Option 2: Ransomware Detector
 4. Option 1: Scan Directory
@@ -159,7 +159,7 @@ AntiVirus/
 
 ### Case 2: Network Analysis
 ```bash
-1. Run: python Antivirus.py
+1. Run: python ANTIVIRUS.py
 2. Log in
 3. Option 4: Network Monitor
 4. Log connections or analyze for anomalies
@@ -167,7 +167,7 @@ AntiVirus/
 
 ### Case 3: View Security Score
 ```bash
-1. Run: python Antivirus.py
+1. Run: python ANTIVIRUS.py
 2. Log in
 3. Option 6: Configuration Analysis
 4. Option 2: View Security Score
@@ -175,7 +175,7 @@ AntiVirus/
 
 ### Case 4: Manage Firewall
 ```bash
-1. Run: python Antivirus.py
+1. Run: python ANTIVIRUS.py
 2. Log in
 3. Option 3: Firewall Manager
 4. View/Add/Delete rules
@@ -305,7 +305,7 @@ All data is automatically saved in `data/`:
 
 ```bash
 # Run main application
-python Antivirus.py
+python ANTIVIRUS.py
 
 # View demo
 python demo.py
@@ -361,7 +361,7 @@ more requirements.txt
 Your professional antivirus is ready to protect your system!
 
 ```
-python Antivirus.py
+python ANTIVIRUS.py
 ```
 
 Welcome! 

@@ -5,7 +5,7 @@
 
 ### 1️ Run the Antivirus
 ```bash
-python Antivirus.py
+python ANTIVIRUS.py
 ```
 
 ### 2️ Create Your Account

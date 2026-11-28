@@ -21,6 +21,12 @@ from modules.network_monitor import NetworkMonitor
 from modules.intrusion_prevention import IntrusionPrevention
 from modules.config_analyzer import ConfigAnalyzer
 
+# Windows consoles use a legacy code page where the emoji and box-drawing
+# characters below cannot be encoded; print() would raise UnicodeEncodeError.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 class AntivirusInterface:
     """Interfaz principal del antivirus"""
     

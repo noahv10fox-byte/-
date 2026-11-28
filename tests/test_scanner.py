@@ -1,0 +1,115 @@
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from modules.ransomware_detector import RansomwareDetector
+from modules.scanner import EICAR, Scanner
+
+
+class ScannerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        os.environ["ANTIVIRUS_DATA_DIR"] = self.tmp.name
+        self.addCleanup(os.environ.pop, "ANTIVIRUS_DATA_DIR", None)
+        self.root = Path(self.tmp.name) / "scan"
+        self.root.mkdir()
+        self.scanner = Scanner()
+
+    def write(self, name, content):
+        path = self.root / name
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content, encoding="utf-8")
+        return path
+
+    def test_clean_file_is_safe(self):
+        path = self.write("notas.txt", "Recordatorio: comprar pan y café.")
+        result = self.scanner.scan_file(path, "deep")
+        self.assertTrue(result["is_safe"])
+        self.assertEqual(result["threats_found"], [])
+
+    def test_eicar_is_detected(self):
+        path = self.write("eicar.com", EICAR)
+        result = self.scanner.scan_file(path, "quick")
+        self.assertFalse(result["is_safe"])
+        self.assertEqual(result["threats_found"][0]["name"], "EICAR (fichero de prueba)")
+
+    def test_double_extension_is_detected(self):
+        path = self.write("factura.pdf.exe", b"MZ fake")
+        result = self.scanner.scan_file(path, "quick")
+        names = [threat["name"] for threat in result["threats_found"]]
+        self.assertIn("Doble extensión ejecutable", names)
+
+    def test_encoded_powershell_is_detected(self):
+        path = self.write("tarea.ps1", "powershell -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoA")
+        result = self.scanner.scan_file(path, "slow")
+        names = [threat["name"] for threat in result["threats_found"]]
+        self.assertIn("PowerShell con comando codificado", names)
+
+    def test_high_entropy_is_flagged_in_deep_scan(self):
+        path = self.write("datos.bin", os.urandom(8192))
+        result = self.scanner.scan_file(path, "deep")
+        names = [threat["name"] for threat in result["threats_found"]]
+        self.assertIn("Contenido cifrado o empaquetado", names)
+
+    def test_quick_scan_does_not_read_content_rules(self):
+        path = self.write("tarea.ps1", "powershell -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoA")
+        result = self.scanner.scan_file(path, "quick")
+        names = [threat["name"] for threat in result["threats_found"]]
+        self.assertNotIn("PowerShell con comando codificado", names)
+
+    def test_directory_scan_counts_files_and_threats(self):
+        self.write("limpio.txt", "hola")
+        self.write("malo.com", EICAR)
+        result = self.scanner.scan_directory(self.root, "quick")
+        self.assertEqual(result["files_scanned"], 2)
+        self.assertEqual(result["threats_found"], 1)
+        self.assertFalse(result["is_safe"])
+
+    def test_missing_path_is_reported(self):
+        result = self.scanner.scan_file(self.root / "no-existe.txt", "quick")
+        self.assertIn("error", result)
+
+
+class RansomwareTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        os.environ["ANTIVIRUS_DATA_DIR"] = self.tmp.name
+        self.addCleanup(os.environ.pop, "ANTIVIRUS_DATA_DIR", None)
+        self.root = Path(self.tmp.name) / "datos"
+        self.root.mkdir()
+        self.detector = RansomwareDetector()
+
+    def test_clean_directory_is_safe(self):
+        (self.root / "informe.txt").write_text("todo bien", encoding="utf-8")
+        result = self.detector.perform_full_ransomware_scan(self.root)
+        self.assertTrue(result["is_safe"])
+        self.assertEqual(result["total_alerts"], 0)
+
+    def test_ransom_extension_is_detected(self):
+        (self.root / "foto.jpg.locked").write_bytes(b"datos")
+        alerts = self.detector.detect_ransomware_activity(self.root)
+        self.assertTrue(any("ransomware" in alert["reason"].lower() for alert in alerts))
+
+    def test_ransom_note_is_detected(self):
+        (self.root / "HOW_TO_DECRYPT.txt").write_text("paga", encoding="utf-8")
+        alerts = self.detector.detect_ransomware_activity(self.root)
+        self.assertTrue(any("rescate" in alert["reason"] for alert in alerts))
+
+    def test_mass_encryption_is_detected(self):
+        for index in range(20):
+            path = self.root / f"archivo{index}.dat"
+            path.write_bytes(os.urandom(4096))
+            os.utime(path, (time.time(), time.time()))
+        alerts = self.detector.detect_mass_encryption(self.root)
+        self.assertTrue(alerts)
+        self.assertEqual(alerts[0]["severity"], "critical")
+
+
+if __name__ == "__main__":
+    unittest.main()

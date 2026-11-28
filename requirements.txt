@@ -1,19 +1,7 @@
-# Professional Antivirus - Requirements
-# This project only uses standard Python libraries
+# Antivirus Profesional - requisitos
+#
+# Sin dependencias externas: solo biblioteca estándar.
+# Requiere Python 3.10 o superior (se usan tipos union con |).
 
-# No external dependencies required
-# Python 3.7+ only
-
-# For developers who want to contribute:
-# pip install -r requirements-dev.txt
-
-# Standard libraries used:
-# - json: JSON file handling
-# - hashlib: SHA256 hashing
-# - pathlib: Path handling
-# - datetime: Date/time handling
-# - os: System operations
-# - re: Regular expressions
-# - getpass: Secure password entry
-# - collections: Default dictionary
-# - subprocess: Command execution
+# Para desarrollo:
+#   python -m unittest discover -s tests -v

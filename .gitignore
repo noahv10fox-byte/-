@@ -6,3 +6,5 @@ __pycache__/
 !.env.example
 *.log
 *.db
+data/
+.antivirus_pro/

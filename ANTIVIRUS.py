@@ -9,6 +9,7 @@ import os
 import sys
 import time
 import getpass
+import re
 from pathlib import Path
 
 # Importar módulos
@@ -332,7 +333,13 @@ class AntivirusInterface:
         }.get(reason or "", reason or "motivo desconocido")
 
     def _offer_quarantine(self, result):
-        """Ofrece mover a cuarentena solo los archivos que sí se revisaron."""
+        """Ofrece mover a cuarentena los archivos revisados, uno a uno.
+
+        Muestra la lista completa de archivos con amenazas y su estado de
+        revision, y deja elegir cuales se mueven. Un archivo no revisado
+        (``skipped``) se lista pero nunca se mueve, para que un falso
+        positivo no saque un archivo legitimo.
+        """
         if "directory" in result:
             grouped = {}
             for threat in result.get("threats", []):
@@ -352,22 +359,49 @@ class AntivirusInterface:
         else:
             return
 
-        reviewed = [item for item in candidates if item[2] in {"scanned", "partial"}]
-        if not reviewed:
+        if not candidates:
+            return
+
+        print("\n🛡️  Archivos con amenazas detectadas:")
+        for index, (path, threats, status) in enumerate(candidates, 1):
+            names = ", ".join(
+                threat.get("name", "desconocida") for threat in threats
+            )
+            if status in {"scanned", "partial"}:
+                movable = "movible a cuarentena"
+            else:
+                movable = "NO movible (no se reviso)"
+            print(f"  {index}. {path}")
+            print(f"     Amenazas: {names}")
+            print(f"     Estado: {status} · {movable}")
+
+        reviewed_indexes = [
+            index for index, (_, _, status) in enumerate(candidates)
+            if status in {"scanned", "partial"}
+        ]
+        if not reviewed_indexes:
             print(
-                "\nℹ️  Las amenazas están en archivos que no se pudieron revisar; "
+                "\nℹ️  Las amenazas estan en archivos que no se pudieron revisar; "
                 "no se mueven a cuarentena."
             )
             return
 
-        print(f"\n🛡️  {len(reviewed)} archivo(s) se pueden mover a cuarentena.")
-        answer = input("¿Ponerlos en cuarentena? (s/n): ").strip().lower()
-        if answer not in {"s", "si", "sí"}:
+        print(f"\n{len(reviewed_indexes)} archivo(s) se pueden mover a cuarentena.")
+        answer = input(
+            "¿Cuales mover? (numeros separados por comas/espacios, "
+            "'todos' o 'ninguno'): "
+        ).strip()
+        selected = self._parse_quarantine_selection(
+            answer, len(candidates), set(reviewed_indexes)
+        )
+        if not selected:
+            print("ℹ️  No se movio ningun archivo.")
             return
 
         quarantine = Quarantine()
         moved = 0
-        for path, threats, status in reviewed:
+        for idx in selected:
+            path, threats, status = candidates[idx]
             outcome = quarantine.quarantine_file(
                 path, threats, status=status, level=result.get("level", "quick")
             )
@@ -379,8 +413,51 @@ class AntivirusInterface:
         if moved:
             print(
                 f"\n🗄️  {moved} archivo(s) en cuarentena; puedes restaurarlos "
-                "desde el menú Cuarentena."
+                "desde el menu Cuarentena."
             )
+
+    @staticmethod
+    def _parse_quarantine_selection(text, total, selectable=None):
+        """Convierte la respuesta del usuario en indices (0-based) validos.
+
+        Acepta ``todos``/``t``/``s`` (todos los movibles), ``ninguno``/``n``
+        (ninguno) o numeros separados por comas, espacios o guiones
+        (rangos). Los indices no movibles se ignoran.
+        """
+        text = (text or "").strip().lower()
+        if not text:
+            return []
+        if selectable is None:
+            selectable = set(range(total))
+        else:
+            selectable = set(selectable)
+        if text in {"todos", "todo", "t", "all", "s", "si", "sí", "y", "yes"}:
+            return sorted(selectable)
+        if text in {"ninguno", "ninguna", "n", "no", "none", "ningun"}:
+            return []
+        result = []
+        seen = set()
+        for token in re.split(r"[,\s]+", text):
+            token = token.strip()
+            if not token:
+                continue
+            if "-" in token:
+                parts = token.split("-", 1)
+                if parts[0].isdigit() and parts[1].isdigit():
+                    for number in range(int(parts[0]), int(parts[1]) + 1):
+                        idx = number - 1
+                        if 0 <= idx < total and idx in selectable and idx not in seen:
+                            seen.add(idx)
+                            result.append(idx)
+                continue
+            if not token.isdigit():
+                continue
+            number = int(token)
+            idx = number - 1
+            if 0 <= idx < total and idx in selectable and idx not in seen:
+                seen.add(idx)
+                result.append(idx)
+        return result
 
     def quarantine_menu(self):
         """Lista y restaura archivos en cuarentena."""

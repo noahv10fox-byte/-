@@ -87,6 +87,9 @@ tests/                    Suite de unittest
 - La cuarentena solo acepta archivos con estado `scanned` o `partial`: lo
   que no se revisó nunca se mueve. La restauración verifica el SHA-256 y se
   niega a sobrescribir un archivo existente.
+- Antes de mover nada, el escaneo muestra la lista de archivos con
+  amenazas y su estado de revisión, y pide confirmar cuáles se mueven, para
+  que un falso positivo no saque un archivo legítimo.
 - Un archivo que no se pudo revisar (demasiado grande, sin permiso de
   lectura o del que solo se leyó el inicio) nunca se informa como seguro:
   el resultado lo marca como `skipped` o `partial` y el resumen muestra los

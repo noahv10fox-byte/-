@@ -8,6 +8,7 @@ from unittest import mock
 from modules import storage
 from modules.quarantine import Quarantine
 from modules.scanner import EICAR, Scanner
+from ANTIVIRUS import AntivirusInterface
 
 THREATS = [
     {"name": "EICAR (fichero de prueba)", "type": "test", "severity": "low"}
@@ -185,3 +186,121 @@ class ScannerQuarantineContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuarantineSelectionTests(unittest.TestCase):
+    def test_parse_all_and_none(self):
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("todos", 3, {0, 1, 2}),
+            [0, 1, 2],
+        )
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("t", 3, {0, 1, 2}),
+            [0, 1, 2],
+        )
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("s", 3, {0, 1, 2}),
+            [0, 1, 2],
+        )
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("ninguno", 3, {0, 1, 2}),
+            [],
+        )
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("n", 3, {0, 1, 2}),
+            [],
+        )
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("", 3, {0, 1, 2}),
+            [],
+        )
+
+    def test_parse_numbers_and_ranges(self):
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("1,3", 4, {0, 2, 3}),
+            [0, 2],
+        )
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("2 4", 4, {1, 3}),
+            [1, 3],
+        )
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("1-3", 4, {0, 1, 2}),
+            [0, 1, 2],
+        )
+
+    def test_parse_ignores_unreviewed_indexes(self):
+        # Only index 0 is reviewed/movable; selecting 2 must be ignored.
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("1,2", 3, {0}),
+            [0],
+        )
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("2", 3, {0}),
+            [],
+        )
+
+    def test_parse_dedupes_and_bounds(self):
+        self.assertEqual(
+            AntivirusInterface._parse_quarantine_selection("1,2,1", 3, {0, 1, 2}),
+            [0, 1],
+        )
+
+
+class OfferQuarantineFlowTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        os.environ["ANTIVIRUS_DATA_DIR"] = self.tmp.name
+        self.addCleanup(os.environ.pop, "ANTIVIRUS_DATA_DIR", None)
+        self.root = Path(self.tmp.name) / "scan"
+        self.root.mkdir()
+        self.ui = AntivirusInterface()
+
+    def write(self, name, content):
+        path = self.root / name
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def test_offer_moves_only_selected_files(self):
+        first = self.write("malo1.com", EICAR)
+        second = self.write("malo2.com", EICAR)
+
+        (self.root / "malo1.com").write_text(EICAR, encoding="utf-8")
+        (self.root / "malo2.com").write_text(EICAR, encoding="utf-8")
+
+        result = Scanner().scan_directory(self.root, "quick")
+        # Select only the first candidate.
+        with mock.patch("builtins.input", return_value="1"):
+            self.ui._offer_quarantine(result)
+
+        moved = self.ui_quarantine_active()
+        self.assertEqual(len(moved), 1)
+
+    def ui_quarantine_active(self):
+        from modules.quarantine import Quarantine
+        return Quarantine().active_entries()
+
+    def test_offer_none_moves_nothing(self):
+        self.write("malo.com", EICAR)
+        result = Scanner().scan_directory(self.root, "quick")
+        with mock.patch("builtins.input", return_value="ninguno"):
+            self.ui._offer_quarantine(result)
+        from modules.quarantine import Quarantine
+        self.assertEqual(Quarantine().active_entries(), [])
+        # original file stays
+        self.assertTrue((self.root / "malo.com").exists())
+
+    def test_offer_shows_unreviewed_as_not_movable(self):
+        (self.root / "factura.pdf.exe").write_bytes(b"x" * 4096)
+        (self.root / "malo.com").write_text(EICAR, encoding="utf-8")
+        with mock.patch("modules.scanner.MAX_FILE_BYTES", 1024):
+            result = Scanner().scan_directory(self.root, "quick")
+        # Capture stdout
+        import io, contextlib
+        buf = io.StringIO()
+        with mock.patch("builtins.input", return_value="ninguno"), contextlib.redirect_stdout(buf):
+            self.ui._offer_quarantine(result)
+        output = buf.getvalue()
+        self.assertIn("NO movible", output)
+        self.assertIn("malo.com", output)
